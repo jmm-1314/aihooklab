@@ -1,65 +1,183 @@
-import Image from "next/image";
+// app/page.tsx
+"use client";
+
+import { useState, useCallback, useRef } from "react";
+import {
+  Platform,
+  ContentType,
+  HookResult,
+  GenerateResponse,
+} from "@/lib/types";
+import { saveGeneration, toggleFavorite, injectFavorites } from "@/lib/storage";
+import Header from "@/components/Header";
+import InputPanel from "@/components/InputPanel";
+import HookGrid, { HookGridSkeleton } from "@/components/HookGrid";
+import HistoryDrawer from "@/components/HistoryDrawer";
+import ErrorAlert from "@/components/ErrorAlert";
+
+type AppState = "idle" | "generating" | "success" | "error";
 
 export default function Home() {
+  const [appState, setAppState] = useState<AppState>("idle");
+  const [hooks, setHooks] = useState<HookResult[]>([]);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [errorType, setErrorType] = useState<"api-key" | "network" | "general">(
+    "general"
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const handleFavoriteToggle = useCallback((hookId: string) => {
+    setHooks((prev) =>
+      prev.map((h) => {
+        if (h.id === hookId) {
+          const newFav = !h.isFavorited;
+          toggleFavorite(hookId);
+          return { ...h, isFavorited: newFav };
+        }
+        return h;
+      })
+    );
+  }, []);
+
+  const handleGenerate = useCallback(
+    async (topic: string, platform: Platform, contentType: ContentType) => {
+      // Abort any in-flight request
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setAppState("generating");
+      setErrorMessage("");
+      setHooks([]);
+
+      try {
+        const response = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic, platform, contentType }),
+          signal: controller.signal,
+        });
+
+        const data: GenerateResponse = await response.json();
+
+        if (!data.success || !data.hooks) {
+          setErrorMessage(data.error || "生成失败，请重试。");
+
+          if (response.status === 401) {
+            setErrorType("api-key");
+          } else if (response.status === 502 || response.status === 504) {
+            setErrorType("network");
+          } else {
+            setErrorType("general");
+          }
+
+          setAppState("error");
+          return;
+        }
+
+        // Inject client-side IDs and favorites
+        const hooksWithIds: HookResult[] = data.hooks.map((h) => ({
+          ...h,
+          id: crypto.randomUUID(),
+        }));
+        const hooksWithFavs = injectFavorites(hooksWithIds);
+
+        setHooks(hooksWithFavs);
+        setAppState("success");
+
+        // Save to history
+        saveGeneration({
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          topic,
+          platform,
+          contentType,
+          hooks: hooksWithFavs,
+          createdAt: Date.now(),
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return; // silently ignore abort
+        }
+
+        setErrorMessage(
+          "生成超时或网络异常。请检查网络连接后重试。"
+        );
+        setErrorType("network");
+        setAppState("error");
+      }
+    },
+    []
+  );
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+    <div className="min-h-screen flex flex-col">
+      <Header onOpenHistory={() => setDrawerOpen(true)} />
+
+      <main className="flex-1 pb-20">
+        {/* Hero / empty state */}
+        {appState === "idle" && (
+          <div className="flex flex-col items-center justify-center pt-16 sm:pt-24 pb-12 gap-4">
+            <span className="text-5xl">🪝</span>
+            <h2 className="text-2xl sm:text-3xl font-bold text-text-primary tracking-tight">
+              AIHook<span className="text-accent">Lab</span>
+            </h2>
+            <p className="text-text-secondary text-sm sm:text-base max-w-sm text-center">
+              输入主题，AI 帮你生成 10 个不同风格的爆款开头，让内容创作不再从零开始
+            </p>
+          </div>
+        )}
+
+        {/* Error banner */}
+        {appState === "error" && errorMessage && (
+          <div className="max-w-2xl mx-auto px-4 mb-6">
+            <ErrorAlert
+              message={errorMessage}
+              type={errorType}
+              onDismiss={() => setAppState("idle")}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+          </div>
+        )}
+
+        {/* When success, show a mini heading */}
+        {appState === "success" && hooks.length > 0 && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-4">
+            <p className="text-xs text-text-tertiary">
+              生成完成 · {hooks.length} 条 Hook · 悬停卡片查看详情
+            </p>
+          </div>
+        )}
+
+        {/* Input Panel (always visible at top) */}
+        <div className="mb-8">
+          <InputPanel
+            onGenerate={handleGenerate}
+            isGenerating={appState === "generating"}
+          />
         </div>
+
+        {/* Results area */}
+        {appState === "generating" && <HookGridSkeleton />}
+
+        {appState === "success" && hooks.length > 0 && (
+          <HookGrid hooks={hooks} onFavoriteToggle={handleFavoriteToggle} />
+        )}
       </main>
+
+      {/* Footer */}
+      <footer className="text-center py-6 text-xs text-text-tertiary">
+        AIHookLab · 让每一条内容都有一个爆款开头
+      </footer>
+
+      {/* History Drawer */}
+      <HistoryDrawer
+        isOpen={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        allHooks={hooks}
+        onFavoriteToggle={handleFavoriteToggle}
+      />
     </div>
   );
 }
