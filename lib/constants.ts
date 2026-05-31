@@ -34,7 +34,7 @@ export const CONTENT_TYPE_OPTIONS: { value: ContentType; label: string }[] = [
 ];
 
 export const SYSTEM_PROMPT = `你是一个顶尖社交媒体内容策略师，精通各大平台的爆款内容规律。
-你的任务是根据用户给定的主题、平台和内容类型，生成10个不同风格的爆款开头hook。
+你的任务是根据用户给定的主题、平台和内容类型，生成10个不同风格的爆款开头hook。你必须始终以JSON格式输出。
 
 要求：
 1. 每个hook长度在15-50字之间，简洁有力，适合目标平台的阅读节奏

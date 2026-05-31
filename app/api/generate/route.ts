@@ -4,6 +4,7 @@ import {
   GenerateRequest,
   GenerateResponse,
   ApiGenerateResponse,
+  ApiHookItem,
 } from "@/lib/types";
 import {
   SYSTEM_PROMPT,
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
           { role: "system", content: SYSTEM_PROMPT },
           {
             role: "user",
-            content: `主题：${topic.trim()}\n平台：${platformLabel}\n内容类型：${contentTypeLabel}\n请生成10个不同风格的爆款开头hook。`,
+            content: `主题：${topic.trim()}\n平台：${platformLabel}\n内容类型：${contentTypeLabel}\n请生成10个不同风格的爆款开头hook，以JSON格式返回。`,
           },
         ],
         response_format: { type: "json_object" },
@@ -148,23 +149,36 @@ export async function POST(request: Request) {
       );
     }
 
-    // 7. Validate structure
-    if (
-      !parsed.hooks ||
-      !Array.isArray(parsed.hooks) ||
-      parsed.hooks.length === 0
-    ) {
+    // 7. Validate structure — handle both { hooks: [...] } and plain [...]
+    let rawHooks: ApiHookItem[];
+    if (Array.isArray(parsed)) {
+      rawHooks = parsed;
+    } else if (parsed.hooks && Array.isArray(parsed.hooks)) {
+      rawHooks = parsed.hooks;
+    } else {
+      console.error("Model returned unexpected structure:", JSON.stringify(parsed).slice(0, 500));
       return NextResponse.json(
         {
           success: false,
-          error: "模型返回数据不完整，请重试。",
+          error: `模型返回数据不完整，请重试。原始返回: ${JSON.stringify(parsed).slice(0, 200)}`,
         } satisfies GenerateResponse,
         { status: 502 }
       );
     }
 
+    if (rawHooks.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "模型返回数据为空，请重试。",
+        } satisfies GenerateResponse,
+        { status: 502 }
+      );
+    }
+
+
     // 8. Normalize: ensure exactly 10 hooks, clamp scores
-    const normalizedHooks = parsed.hooks.slice(0, 10).map((h) => ({
+    const normalizedHooks = rawHooks.slice(0, 10).map((h) => ({
       id: "", // will be filled client-side
       text: String(h.text || "").slice(0, 120),
       style: String(h.style || "创意型").slice(0, 10),
